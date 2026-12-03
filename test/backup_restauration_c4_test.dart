@@ -801,7 +801,11 @@ void main() {
       // (Chemins normalisés : Windows mélange '/' et '\' selon l'API.)
       String normaliser(String chemin) => chemin.replaceAll('\\', '/');
       final restants = points.map((f) => normaliser(f.path)).toSet();
-      expect(restants, cheminsCrees.map(normaliser).toSet().skip(2));
+      // Comparaison SANS ordre : `Directory.listSync()` ne garantit aucun
+      // ordre de listage (alphabétique sous Windows, arbitraire sous
+      // Linux/Android). C'est la sélection qui est vérifiée, pas l'ordre
+      // de retour du système de fichiers.
+      expect(restants, unorderedEquals(cheminsCrees.skip(2).map(normaliser)));
       // Et le tout dernier point de restauration est toujours conservé.
       final dernier = File(cheminsCrees.last);
       expect(dernier.existsSync(), isTrue);
