@@ -36,7 +36,11 @@ void main() {
       ..echecsLecture = 999
       ..erreurLecture = MissingPluginException('plugin absent');
     final pin = PinProvider(
-      service: PinService(stockage: stockage),
+      service: PinService(
+        stockage: stockage,
+        iterations: 1,
+        executerEnIsolate: false,
+      ),
       delaiReessai: Duration.zero,
     );
     addTearDown(pin.dispose);
@@ -54,7 +58,11 @@ void main() {
       ..echecsLecture = 999
       ..erreurLecture = PlatformException(code: 'illisible');
     final pin = PinProvider(
-      service: PinService(stockage: stockage),
+      service: PinService(
+        stockage: stockage,
+        iterations: 1,
+        executerEnIsolate: false,
+      ),
       delaiReessai: Duration.zero,
     );
     addTearDown(pin.dispose);
@@ -69,7 +77,11 @@ void main() {
 
   test('Réessayer après erreur réussit et permet de déverrouiller', () async {
     final stockage = FakeStockageSecurise();
-    final service = PinService(stockage: stockage);
+    final service = PinService(
+      stockage: stockage,
+      iterations: 1,
+      executerEnIsolate: false,
+    );
     await service.definirPin(
       '1234',
       question: 'Question secrète ?',
@@ -98,7 +110,11 @@ void main() {
   testWidgets('definirPin pendant paused laisse verrouillé', (tester) async {
     final stockage = FakeStockageSecurise();
     final pin = PinProvider(
-      service: PinService(stockage: stockage),
+      service: PinService(
+        stockage: stockage,
+        iterations: 1,
+        executerEnIsolate: false,
+      ),
       delaiReessai: Duration.zero,
     );
     addTearDown(pin.dispose);
@@ -120,11 +136,15 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('reinitialiserPinAvecReponse pendant paused laisse verrouillé', (
+  testWidgets('reinitialiserPinApresReponse pendant paused laisse verrouillé', (
     tester,
   ) async {
     final stockage = FakeStockageSecurise();
-    final service = PinService(stockage: stockage);
+    final service = PinService(
+      stockage: stockage,
+      iterations: 1,
+      executerEnIsolate: false,
+    );
     await service.definirPin(
       '1234',
       question: 'Question secrète ?',
@@ -137,12 +157,37 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
 
-    await pin.reinitialiserPinAvecReponse('5678');
+    final resultat = await pin.reinitialiserPinApresReponse('reponse', '5678');
+    expect(resultat.succes, isTrue);
 
     expect(pin.verrouille, isTrue);
     expect(await service.verifierPin('5678'), isTrue);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
+  });
+
+  test('le blocage est exposé au provider et refuse même le bon PIN', () async {
+    final stockage = FakeStockageSecurise();
+    final service = PinService(
+      stockage: stockage,
+      iterations: 1,
+      executerEnIsolate: false,
+    );
+    await service.definirPin(
+      '1234',
+      question: 'Question secrète ?',
+      reponse: 'reponse',
+    );
+    final pin = PinProvider(service: service, delaiReessai: Duration.zero);
+    addTearDown(pin.dispose);
+    await _attendrePret(pin);
+
+    for (var i = 0; i < 5; i++) {
+      expect(await pin.deverrouiller('0000'), isFalse);
+    }
+    expect(pin.blocagePin, greaterThan(Duration.zero));
+    expect(await pin.deverrouiller('1234'), isFalse);
+    expect(pin.verrouille, isTrue);
   });
 }

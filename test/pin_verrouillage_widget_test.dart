@@ -76,7 +76,11 @@ Future<PinProvider> _pomper(
   required bool avecPin,
 }) async {
   final stockage = FakeStockageSecurise();
-  final service = PinService(stockage: stockage);
+  final service = PinService(
+    stockage: stockage,
+    iterations: 1,
+    executerEnIsolate: false,
+  );
   if (avecPin) {
     await service.definirPin(
       '1234',
@@ -309,7 +313,11 @@ void main() {
     tester,
   ) async {
     final stockage = FakeStockageSecurise();
-    final service = PinService(stockage: stockage);
+    final service = PinService(
+      stockage: stockage,
+      iterations: 1,
+      executerEnIsolate: false,
+    );
     await service.definirPin(
       '1234',
       question: 'Question secrète ?',
@@ -340,7 +348,11 @@ void main() {
       ..echecsLecture = 999
       ..erreurLecture = MissingPluginException('plugin absent');
     final pin = PinProvider(
-      service: PinService(stockage: stockage),
+      service: PinService(
+        stockage: stockage,
+        iterations: 1,
+        executerEnIsolate: false,
+      ),
       delaiReessai: Duration.zero,
     );
     addTearDown(pin.dispose);
@@ -351,5 +363,32 @@ void main() {
     expect(pin.verrouille, isFalse);
     expect(find.byType(PinLockScreen), findsNothing);
     expect(find.text('ACCUEIL TEST'), findsOneWidget);
+  });
+
+  testWidgets('blocage anti-force brute : message et saisie désactivée', (
+    tester,
+  ) async {
+    await _pomper(tester, avecPin: true);
+
+    for (var i = 0; i < 5; i++) {
+      await _deverrouiller(tester, '0000');
+    }
+
+    expect(find.textContaining('Trop d\'essais.'), findsOneWidget);
+    final champ = tester.widget<TextField>(
+      find.descendant(
+        of: find.byType(PinLockScreen),
+        matching: find.byType(TextField),
+      ),
+    );
+    expect(champ.enabled, isFalse);
+    final bouton = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Déverrouiller'),
+    );
+    expect(bouton.onPressed, isNull);
+
+    // Laisse le compte à rebours se terminer : aucun Timer ne doit rester
+    // actif à la fin du test.
+    await tester.pump(const Duration(seconds: 31));
   });
 }

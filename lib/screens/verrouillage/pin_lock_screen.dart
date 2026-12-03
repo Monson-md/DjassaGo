@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/pin_provider.dart';
@@ -19,14 +22,54 @@ class _PinLockScreenState extends State<PinLockScreen> {
   String? _erreur;
   bool _enCours = false;
   bool _modeRecuperation = false;
+  Timer? _minuteur;
+  int _secondesBlocage = 0;
+  bool _blocageInitialise = false;
+
+  bool get _bloque => _secondesBlocage > 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_blocageInitialise) return;
+    _blocageInitialise = true;
+    final blocage = context.read<PinProvider>().blocagePin;
+    if (blocage > Duration.zero) {
+      _demarrerCompteARebours(blocage);
+    }
+  }
 
   @override
   void dispose() {
+    _minuteur?.cancel();
     _pinController.dispose();
     super.dispose();
   }
 
+  void _demarrerCompteARebours(Duration duree) {
+    _minuteur?.cancel();
+    final secondes = duree.inMilliseconds <= 0
+        ? 0
+        : (duree.inMilliseconds / 1000).ceil();
+    setState(() => _secondesBlocage = secondes);
+    if (secondes <= 0) return;
+    _minuteur = Timer.periodic(const Duration(seconds: 1), (minuteur) {
+      if (!mounted) {
+        minuteur.cancel();
+        return;
+      }
+      setState(() {
+        _secondesBlocage--;
+        if (_secondesBlocage <= 0) {
+          _secondesBlocage = 0;
+          minuteur.cancel();
+        }
+      });
+    });
+  }
+
   Future<void> _valider() async {
+    if (_bloque) return;
     final pin = _pinController.text.trim();
     if (pin.isEmpty) return;
     setState(() {
@@ -37,13 +80,17 @@ class _PinLockScreenState extends State<PinLockScreen> {
     final ok = await provider.deverrouiller(pin);
     if (!mounted) return;
     if (!ok) {
+      final blocage = provider.blocagePin;
       setState(() {
         _enCours = false;
-        _erreur = provider.erreurStockage
-            ? 'Stockage sécurisé indisponible.'
-            : 'Code incorrect.';
         _pinController.clear();
+        _erreur = blocage > Duration.zero || provider.erreurStockage
+            ? null
+            : 'Code incorrect.';
       });
+      if (blocage > Duration.zero) {
+        _demarrerCompteARebours(blocage);
+      }
     }
   }
 
@@ -97,9 +144,11 @@ class _PinLockScreenState extends State<PinLockScreen> {
                   TextField(
                     controller: _pinController,
                     autofocus: true,
+                    enabled: !_bloque,
                     obscureText: true,
                     textAlign: TextAlign.center,
                     keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                     textInputAction: TextInputAction.done,
                     maxLength: 6,
                     style: const TextStyle(fontSize: 24, letterSpacing: 8),
@@ -109,7 +158,14 @@ class _PinLockScreenState extends State<PinLockScreen> {
                     ),
                     onSubmitted: (_) => _valider(),
                   ),
-                  if (_erreur != null) ...[
+                  if (_bloque) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      messageBlocage(Duration(seconds: _secondesBlocage)),
+                      style: const TextStyle(color: Colors.red),
+                      textAlign: TextAlign.center,
+                    ),
+                  ] else if (_erreur != null) ...[
                     const SizedBox(height: 4),
                     Text(_erreur!, style: const TextStyle(color: Colors.red)),
                   ],
@@ -127,7 +183,7 @@ class _PinLockScreenState extends State<PinLockScreen> {
                   ],
                   const SizedBox(height: 16),
                   FilledButton(
-                    onPressed: _enCours ? null : _valider,
+                    onPressed: _enCours || _bloque ? null : _valider,
                     style: FilledButton.styleFrom(
                       minimumSize: const Size(double.infinity, 48),
                     ),

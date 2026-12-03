@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/pin_provider.dart';
@@ -36,7 +37,7 @@ class _CreationPinScreenState extends State<CreationPinScreen> {
     final question = _questionController.text.trim();
     final reponse = _reponseController.text.trim();
 
-    if (pin.length < 4 || pin.length > 6 || int.tryParse(pin) == null) {
+    if (!RegExp(r'^[0-9]{4,6}$').hasMatch(pin)) {
       setState(() => _erreur = 'Le code PIN doit contenir 4 à 6 chiffres.');
       return;
     }
@@ -95,6 +96,7 @@ class _CreationPinScreenState extends State<CreationPinScreen> {
               TextField(
                 controller: _pinController,
                 keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 obscureText: true,
                 maxLength: 6,
                 decoration: const InputDecoration(
@@ -104,6 +106,7 @@ class _CreationPinScreenState extends State<CreationPinScreen> {
               TextField(
                 controller: _confirmationController,
                 keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 obscureText: true,
                 maxLength: 6,
                 decoration: const InputDecoration(

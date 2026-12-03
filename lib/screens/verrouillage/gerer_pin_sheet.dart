@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/pin_provider.dart';
@@ -33,7 +34,7 @@ class _GererPinSheetState extends State<GererPinSheet> {
   Future<void> _changerPin() async {
     final pin = _nouveauPinController.text.trim();
     final confirmation = _confirmationController.text.trim();
-    if (pin.length < 4 || pin.length > 6 || int.tryParse(pin) == null) {
+    if (!RegExp(r'^[0-9]{4,6}$').hasMatch(pin)) {
       setState(() => _erreur = 'Le code PIN doit contenir 4 à 6 chiffres.');
       return;
     }
@@ -143,6 +144,7 @@ class _GererPinSheetState extends State<GererPinSheet> {
         TextField(
           controller: _pinActuelController,
           keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
           obscureText: true,
           maxLength: 6,
           decoration: const InputDecoration(labelText: 'Code PIN actuel'),
@@ -151,6 +153,7 @@ class _GererPinSheetState extends State<GererPinSheet> {
           TextField(
             controller: _nouveauPinController,
             keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             obscureText: true,
             maxLength: 6,
             decoration: const InputDecoration(labelText: 'Nouveau code PIN'),
@@ -158,6 +161,7 @@ class _GererPinSheetState extends State<GererPinSheet> {
           TextField(
             controller: _confirmationController,
             keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             obscureText: true,
             maxLength: 6,
             decoration: const InputDecoration(

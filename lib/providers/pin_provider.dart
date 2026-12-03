@@ -4,6 +4,17 @@ import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 
 import '../services/pin_service.dart';
 
+/// Formate le message de blocage anti-force brute affiché par les écrans.
+String messageBlocage(Duration restant) {
+  final secondes = restant.inSeconds;
+  if (secondes <= 0) return '';
+  if (secondes < 60) {
+    return "Trop d'essais. Réessayez dans $secondes s.";
+  }
+  final minutes = (secondes / 60).ceil();
+  return "Trop d'essais. Réessayez dans $minutes min.";
+}
+
 /// Pilote le verrouillage par code PIN de l'application. `verrouille` est
 /// vrai au premier chargement si un PIN est configuré (verrouillage au
 /// lancement), et remis à vrai lorsque l'app repasse en arrière-plan (voir
@@ -25,6 +36,8 @@ class PinProvider extends ChangeNotifier {
   bool _verrouille = false;
   bool _pret = false;
   bool _erreurStockage = false;
+  Duration _blocagePin = Duration.zero;
+  Duration _blocageReponse = Duration.zero;
 
   bool get pinConfigure => _pinConfigure;
   bool get verrouille => _verrouille;
@@ -34,6 +47,12 @@ class PinProvider extends ChangeNotifier {
   /// verrouillage affiche alors un message, un bouton « Réessayer » et la
   /// récupération — jamais de contournement du verrou.
   bool get erreurStockage => _erreurStockage;
+
+  /// Blocage anti-force brute restant pour le PIN (zéro si aucun).
+  Duration get blocagePin => _blocagePin;
+
+  /// Blocage anti-force brute restant pour la réponse secrète.
+  Duration get blocageReponse => _blocageReponse;
 
   /// Vrai si l'application est au premier plan (ou si l'état n'est pas encore
   /// connu, cas des tests unitaires sans cycle de vie simulé).
@@ -47,6 +66,8 @@ class PinProvider extends ChangeNotifier {
     for (var tentative = 0; tentative < 3; tentative++) {
       try {
         _pinConfigure = await _service.pinConfigure();
+        _blocagePin = await _service.blocageRestantPin();
+        _blocageReponse = await _service.blocageRestantReponse();
         _erreurStockage = false;
         derniereErreur = null;
         break;
@@ -95,6 +116,8 @@ class PinProvider extends ChangeNotifier {
     }
     _pinConfigure = true;
     _erreurStockage = false;
+    _blocagePin = Duration.zero;
+    _blocageReponse = Duration.zero;
     // Si l'app a été mise en arrière-plan pendant l'écriture, on reste
     // verrouillé au retour : le PIN vient seulement d'être défini.
     _verrouille = !_auPremierPlan;
@@ -103,13 +126,14 @@ class PinProvider extends ChangeNotifier {
 
   Future<bool> deverrouiller(String pin) async {
     try {
-      final ok = await _service.verifierPin(pin);
-      if (ok) {
+      final resultat = await _service.verifierPinDetaille(pin);
+      _blocagePin = resultat.blocageRestant ?? Duration.zero;
+      if (resultat.succes) {
         _verrouille = false;
         _erreurStockage = false;
-        notifyListeners();
       }
-      return ok;
+      notifyListeners();
+      return resultat.succes;
     } catch (_) {
       _erreurStockage = true;
       notifyListeners();
@@ -128,33 +152,60 @@ class PinProvider extends ChangeNotifier {
 
   Future<String?> question() => _service.question();
 
-  Future<bool> verifierReponse(String reponse) =>
-      _service.verifierReponse(reponse);
-
-  /// Réinitialise le PIN après vérification de la réponse secrète — à
-  /// utiliser uniquement depuis le parcours « code oublié ».
-  Future<void> reinitialiserPinAvecReponse(String nouveauPin) async {
+  Future<bool> verifierReponse(String reponse) async {
     try {
-      await _service.reinitialiserPin(nouveauPin);
+      final resultat = await _service.verifierReponseDetaille(reponse);
+      _blocageReponse = resultat.blocageRestant ?? Duration.zero;
+      notifyListeners();
+      return resultat.succes;
+    } catch (_) {
+      _erreurStockage = true;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Vérifie la réponse secrète et remplace le PIN dans la même opération
+  /// côté service : la réponse n'est jamais considérée comme « déjà
+  /// vérifiée » par le provider, et un échec compte dans son compteur.
+  Future<ResultatVerification> reinitialiserPinApresReponse(
+    String reponse,
+    String nouveauPin,
+  ) async {
+    try {
+      final resultat = await _service.reinitialiserPinApresReponse(
+        reponse,
+        nouveauPin,
+      );
+      _blocageReponse = resultat.blocageRestant ?? Duration.zero;
+      if (resultat.succes) {
+        _erreurStockage = false;
+        // Même garde que definirPin : une réinitialisation qui se termine
+        // alors que l'app est en arrière-plan ne doit pas la laisser
+        // déverrouillée.
+        _verrouille = !_auPremierPlan;
+      }
+      notifyListeners();
+      return resultat;
     } catch (_) {
       _erreurStockage = true;
       notifyListeners();
       rethrow;
     }
-    _erreurStockage = false;
-    // Même garde que definirPin : une réinitialisation qui se termine alors
-    // que l'app est en arrière-plan ne doit pas la laisser déverrouillée.
-    _verrouille = !_auPremierPlan;
-    notifyListeners();
   }
 
   /// Change le PIN en confirmant d'abord l'ancien. Renvoie `false` sans
-  /// rien modifier si l'ancien PIN est incorrect.
+  /// rien modifier si l'ancien PIN est incorrect ou si un blocage est actif.
   Future<bool> changerPin(String ancienPin, String nouveauPin) async {
     try {
-      final ok = await _service.verifierPin(ancienPin);
-      if (!ok) return false;
+      final resultat = await _service.verifierPinDetaille(ancienPin);
+      _blocagePin = resultat.blocageRestant ?? Duration.zero;
+      if (!resultat.succes) {
+        notifyListeners();
+        return false;
+      }
       await _service.reinitialiserPin(nouveauPin);
+      _blocagePin = Duration.zero;
       _erreurStockage = false;
       notifyListeners();
       return true;
@@ -169,10 +220,16 @@ class PinProvider extends ChangeNotifier {
   /// actuel.
   Future<bool> desactiverVerrouillage(String pinActuel) async {
     try {
-      final ok = await _service.verifierPin(pinActuel);
-      if (!ok) return false;
+      final resultat = await _service.verifierPinDetaille(pinActuel);
+      _blocagePin = resultat.blocageRestant ?? Duration.zero;
+      if (!resultat.succes) {
+        notifyListeners();
+        return false;
+      }
       await _service.supprimerVerrouillage();
       _pinConfigure = false;
+      _blocagePin = Duration.zero;
+      _blocageReponse = Duration.zero;
       // Il n'existe plus aucun PIN : conserver le voile affiché ici
       // bloquerait définitivement l'application, puisqu'aucun code ni
       // aucune question secrète ne pourrait le lever. La garde de cycle de
