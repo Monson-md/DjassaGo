@@ -14,6 +14,7 @@ import '../../providers/pin_provider.dart';
 import '../../providers/produit_provider.dart';
 import '../../services/backup_service.dart';
 import '../../services/diagnostic_service.dart';
+import '../../services/reglage_delai_verrouillage.dart';
 import '../../services/sync_service.dart';
 import '../../utils/formatage.dart';
 import '../../widgets/banniere_pub.dart';
@@ -209,6 +210,28 @@ class _ParametresScreenState extends State<ParametresScreen> {
     }
   }
 
+  Future<void> _choisirDelaiVerrouillage() async {
+    final pin = context.read<PinProvider>();
+    final choix = await showModalBottomSheet<DelaiVerrouillage>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) =>
+          _FeuilleDelaiVerrouillage(delaiActuel: pin.delaiVerrouillage),
+    );
+    if (choix == null || !mounted) return;
+    final succes = await pin.definirDelaiVerrouillage(choix);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          succes ? 'Délai mis à jour' : "Impossible d'enregistrer le réglage.",
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final currency = context.watch<CurrencyProvider>();
@@ -274,19 +297,33 @@ class _ParametresScreenState extends State<ParametresScreen> {
             ),
           ),
           Card(
-            child: ListTile(
-              leading: Icon(
-                pin.pinConfigure ? Icons.lock : Icons.lock_open,
-                color: pin.pinConfigure ? Colors.teal : null,
-              ),
-              title: const Text('Verrouillage par code PIN'),
-              subtitle: Text(
-                pin.pinConfigure
-                    ? 'Activé — verrouille l\'app au lancement et en arrière-plan.'
-                    : 'Désactivé. Le téléphone passe entre plusieurs mains, pensez à l\'activer.',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _gererPin(pin.pinConfigure),
+            child: Column(
+              children: [
+                ListTile(
+                  leading: Icon(
+                    pin.pinConfigure ? Icons.lock : Icons.lock_open,
+                    color: pin.pinConfigure ? Colors.teal : null,
+                  ),
+                  title: const Text('Verrouillage par code PIN'),
+                  subtitle: Text(
+                    pin.pinConfigure
+                        ? 'Activé — verrouille l\'app au lancement et en arrière-plan.'
+                        : 'Désactivé. Le téléphone passe entre plusieurs mains, pensez à l\'activer.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _gererPin(pin.pinConfigure),
+                ),
+                if (pin.pinConfigure) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.timer_outlined),
+                    title: const Text('Redemander le code PIN'),
+                    subtitle: Text(pin.delaiVerrouillage.libelle),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _choisirDelaiVerrouillage,
+                  ),
+                ],
+              ],
             ),
           ),
           Card(
@@ -338,6 +375,61 @@ class _ParametresScreenState extends State<ParametresScreen> {
           const SizedBox(height: 24),
           const Center(child: BannierePub()),
         ],
+      ),
+    );
+  }
+}
+
+/// Feuille de choix du délai de redemande du code PIN.
+class _FeuilleDelaiVerrouillage extends StatelessWidget {
+  const _FeuilleDelaiVerrouillage({required this.delaiActuel});
+
+  final DelaiVerrouillage delaiActuel;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              RadioGroup<DelaiVerrouillage>(
+                groupValue: delaiActuel,
+                onChanged: (valeur) {
+                  if (valeur == null) return;
+                  Navigator.of(context).pop(valeur);
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final delai in DelaiVerrouillage.values)
+                      RadioListTile<DelaiVerrouillage>(
+                        value: delai,
+                        title: Text(delai.libelle),
+                      ),
+                  ],
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(
+                  "Un redémarrage de l'application redemande toujours le code.",
+                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text(
+                  "Avec un délai, le contenu de l'app peut rester visible dans la liste des applications récentes.",
+                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

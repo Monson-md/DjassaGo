@@ -3,6 +3,7 @@ import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 
 import '../services/pin_service.dart';
+import '../services/reglage_delai_verrouillage.dart';
 
 /// Formate le message de blocage anti-force brute affiché par les écrans.
 String messageBlocage(Duration restant) {
@@ -22,12 +23,19 @@ String messageBlocage(Duration restant) {
 class PinProvider extends ChangeNotifier {
   PinProvider({
     PinService? service,
+    ReglageDelaiVerrouillage? reglageDelai,
+    DateTime Function()? horloge,
     this.delaiReessai = const Duration(milliseconds: 500),
-  }) : _service = service ?? PinService() {
+  }) : _service = service ?? PinService(),
+       _reglageDelai = reglageDelai ?? const ReglageDelaiVerrouillageHive(),
+       _horloge = horloge ?? DateTime.now {
+    _delaiVerrouillage = _lireReglageDelai();
     _charger();
   }
 
   final PinService _service;
+  final ReglageDelaiVerrouillage _reglageDelai;
+  final DateTime Function() _horloge;
 
   /// Délai entre deux tentatives de lecture du stockage sécurisé.
   final Duration delaiReessai;
@@ -38,10 +46,37 @@ class PinProvider extends ChangeNotifier {
   bool _erreurStockage = false;
   Duration _blocagePin = Duration.zero;
   Duration _blocageReponse = Duration.zero;
+  DelaiVerrouillage _delaiVerrouillage = DelaiVerrouillage.immediat;
+  DateTime? _departArrierePlan;
 
   bool get pinConfigure => _pinConfigure;
   bool get verrouille => _verrouille;
   bool get pret => _pret;
+
+  /// Délai choisi avant de redemander le PIN après un retour d'arrière-plan.
+  DelaiVerrouillage get delaiVerrouillage => _delaiVerrouillage;
+
+  DelaiVerrouillage _lireReglageDelai() {
+    try {
+      return _reglageDelai.lire();
+    } catch (_) {
+      // Fail-closed : si le réglage est illisible, on verrouille immédiatement.
+      return DelaiVerrouillage.immediat;
+    }
+  }
+
+  /// Enregistre le délai de redemande du PIN. En cas d'échec d'écriture,
+  /// l'ancienne valeur est conservée et `false` est renvoyé.
+  Future<bool> definirDelaiVerrouillage(DelaiVerrouillage delai) async {
+    try {
+      await _reglageDelai.ecrire(delai);
+    } catch (_) {
+      return false;
+    }
+    _delaiVerrouillage = delai;
+    notifyListeners();
+    return true;
+  }
 
   /// Vrai quand le stockage sécurisé existe mais est illisible. L'écran de
   /// verrouillage affiche alors un message, un bouton « Réessayer » et la
@@ -147,6 +182,64 @@ class PinProvider extends ChangeNotifier {
     if (_pinConfigure && !_verrouille) {
       _verrouille = true;
       notifyListeners();
+    }
+  }
+
+  /// Délègue les changements de cycle de vie de l'application (voir
+  /// [GardienRetour]).
+  ///
+  /// - `hidden`/`paused` : enregistre le PREMIER horodatage de départ et, si
+  ///   le délai est immédiat, verrouille tout de suite.
+  /// - `resumed` : compare le temps écoulé au délai choisi et verrouille si
+  ///   nécessaire (ou en cas d'horloge déréglée/illisible). L'horodatage de
+  ///   départ est toujours effacé.
+  /// - `inactive`/`detached` : ignorés.
+  void gererCycleDeVie(AppLifecycleState etat) {
+    switch (etat) {
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        _surPassageEnArrierePlan();
+        break;
+      case AppLifecycleState.resumed:
+        _surRetourAuPremierPlan();
+        break;
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
+    }
+  }
+
+  void _surPassageEnArrierePlan() {
+    if (!_pinConfigure) return;
+    final DateTime maintenant;
+    try {
+      maintenant = _horloge();
+    } catch (_) {
+      // Fail-closed : sans horloge fiable, on ne peut garantir aucun délai.
+      verrouiller();
+      return;
+    }
+    _departArrierePlan ??= maintenant;
+    if (_delaiVerrouillage == DelaiVerrouillage.immediat) {
+      verrouiller();
+    }
+  }
+
+  void _surRetourAuPremierPlan() {
+    final depart = _departArrierePlan;
+    if (depart == null) return;
+    _departArrierePlan = null;
+    if (_verrouille) return;
+    if (!_pinConfigure) return;
+    try {
+      final maintenant = _horloge();
+      final ecoule = maintenant.difference(depart);
+      if (ecoule.isNegative || ecoule >= _delaiVerrouillage.duree) {
+        verrouiller();
+      }
+    } catch (_) {
+      // Fail-closed : erreur de lecture de l'horloge => verrouillage.
+      verrouiller();
     }
   }
 

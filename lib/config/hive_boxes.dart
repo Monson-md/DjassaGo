@@ -55,4 +55,9 @@ class ParametresKeys {
   /// par DeviceIdService et utilisé comme départage lors d'un conflit de
   /// synchronisation (Phase 9 — voir lib/services/sync_conflict_resolver.dart).
   static const String deviceId = 'device_id';
+
+  /// Délai (en secondes) avant de redemander le code PIN après un retour
+  /// d'arrière-plan : 0, 30, 60 ou 300. Toujours un entier en secondes,
+  /// jamais l'index d'une énumération. Absent = verrouillage immédiat.
+  static const String delaiVerrouillageSecondes = 'delai_verrouillage_secondes';
 }

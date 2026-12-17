@@ -40,10 +40,7 @@ class _GardienRetourState extends State<GardienRetour>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
-      widget.pin.verrouiller();
-    }
+    widget.pin.gererCycleDeVie(state);
   }
 
   @override
