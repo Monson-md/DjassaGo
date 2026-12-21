@@ -45,8 +45,13 @@ class DetteProvider extends ChangeNotifier {
   }
 
   Future<void> enregistrerPaiement(Dette dette, double montantPaye) async {
-    await _service.enregistrerPaiement(dette, montantPaye);
-    charger();
+    try {
+      await _service.enregistrerPaiement(dette, montantPaye);
+    } finally {
+      // Même en cas de refus (dette modifiée par un autre paiement), les
+      // écrans doivent voir le solde réellement enregistré.
+      charger();
+    }
   }
 
   Future<void> supprimer(String id) async {

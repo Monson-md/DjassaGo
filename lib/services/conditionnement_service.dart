@@ -2,6 +2,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/conditionnement.dart';
 import '../models/produit.dart';
+import '../utils/verrou_operations.dart';
 import 'device_id_service.dart';
 import 'hive_service.dart';
 import 'normalisation_conditionnements.dart';
@@ -216,6 +217,24 @@ class ConditionnementService {
       devise: produit.devise,
       parDefaut: true,
     );
+  }
+
+  /// Supprime les conditionnements dont le produit n'existe plus. Idempotente
+  /// (un second appel renvoie 0), elle ne touche jamais aux formats d'un
+  /// produit existant. Renvoie le nombre de lignes supprimées.
+  Future<int> reparerOrphelins() {
+    return VerrouOperations.executer(() async {
+      final produitsExistants = HiveService.produitsBox.keys
+          .cast<String>()
+          .toSet();
+      final orphelins = HiveService.conditionnementsBox.values
+          .where((c) => !produitsExistants.contains(c.produitId))
+          .toList();
+      for (final orphelin in orphelins) {
+        await HiveService.conditionnementsBox.delete(orphelin.id);
+      }
+      return orphelins.length;
+    });
   }
 
   String _capitaliser(String texte) =>

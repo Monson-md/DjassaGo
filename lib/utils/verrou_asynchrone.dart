@@ -8,9 +8,9 @@
 /// pendant qu'une action tourne, aucune autre ne peut commencer, et une
 /// action qui échoue n'empêche pas les suivantes de s'exécuter.
 ///
-/// Utilisé par [CaisseService] pour sérialiser les cycles
-/// vente/annulation (voir le verrou statique `_verrouVentes`, partagé
-/// par toutes les instances du service).
+/// Utilisé via `VerrouOperations` pour sérialiser les ventes, annulations,
+/// paiements de dette et suppressions de produit (verrou statique partagé
+/// par toutes les instances des services).
 ///
 /// Pas de re-entrance : une action sous verrou ne doit pas appeler une
 /// méthode qui re-passe par [executer] (deadlock). Les méthodes internes

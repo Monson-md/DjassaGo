@@ -17,8 +17,10 @@ String _texteStock(Produit produit, List<Conditionnement> conditionnements) {
   final pluriel = produit.stockActuel > 1 ? 's' : '';
   final base = '${produit.stockActuel} ${produit.uniteBase}$pluriel';
 
-  final regroupements = conditionnements.where((c) => c.quantiteEnUniteBase > 1).toList()
-    ..sort((a, b) => b.quantiteEnUniteBase.compareTo(a.quantiteEnUniteBase));
+  final regroupements =
+      conditionnements.where((c) => c.quantiteEnUniteBase > 1).toList()..sort(
+        (a, b) => b.quantiteEnUniteBase.compareTo(a.quantiteEnUniteBase),
+      );
   if (regroupements.isEmpty) return base;
 
   final plusGrand = regroupements.first;
@@ -36,13 +38,20 @@ String _texteStock(Produit produit, List<Conditionnement> conditionnements) {
 /// Une ligne « Bouteille : 150 FCFA · marge 75 FCFA » pour la liste Stock —
 /// un conditionnement de vente avec sa marge, affichée à côté du prix.
 Widget _ligneConditionnement(
-    Conditionnement c, int prixAchatMineur, InfoDevise devise) {
+  Conditionnement c,
+  int prixAchatMineur,
+  InfoDevise devise,
+) {
   final margeMineur =
       c.prixVenteMineur - c.quantiteEnUniteBase * prixAchatMineur;
-  final label =
-      c.quantiteEnUniteBase > 1 ? '${c.nom} (×${c.quantiteEnUniteBase})' : c.nom;
-  String fmt(int m) =>
-      formaterMontantMineur(m, decimales: devise.decimales, symbole: devise.symbole);
+  final label = c.quantiteEnUniteBase > 1
+      ? '${c.nom} (×${c.quantiteEnUniteBase})'
+      : c.nom;
+  String fmt(int m) => formaterMontantMineur(
+    m,
+    decimales: devise.decimales,
+    symbole: devise.symbole,
+  );
   return Padding(
     padding: const EdgeInsets.only(top: 2),
     child: Row(
@@ -83,7 +92,10 @@ class StockScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _confirmerSuppression(BuildContext context, Produit produit) async {
+  Future<void> _confirmerSuppression(
+    BuildContext context,
+    Produit produit,
+  ) async {
     final confirme = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -103,7 +115,19 @@ class StockScreen extends StatelessWidget {
       ),
     );
     if (confirme == true && context.mounted) {
-      await context.read<ProduitProvider>().supprimer(produit.id);
+      final produitProvider = context.read<ProduitProvider>();
+      final conditionnementProvider = context.read<ConditionnementProvider>();
+      try {
+        await produitProvider.supprimer(produit.id);
+      } on Object catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Suppression impossible : $e')),
+          );
+        }
+        return;
+      }
+      conditionnementProvider.charger();
     }
   }
 
@@ -132,10 +156,14 @@ class StockScreen extends StatelessWidget {
                 // Triés par listerPour : format par défaut d'abord, puis par
                 // quantité croissante — un ordre de lecture naturel du plus
                 // petit format au plus gros.
-                final conditionnements =
-                    conditionnementProvider.listerPour(produit);
-                String fmt(int m) => formaterMontantMineur(m,
-                    decimales: devise.decimales, symbole: devise.symbole);
+                final conditionnements = conditionnementProvider.listerPour(
+                  produit,
+                );
+                String fmt(int m) => formaterMontantMineur(
+                  m,
+                  decimales: devise.decimales,
+                  symbole: devise.symbole,
+                );
                 return ListTile(
                   onTap: () => _ouvrirFormulaire(context, produit: produit),
                   title: Text(produit.nom),
@@ -145,10 +173,17 @@ class StockScreen extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         'Achat : ${fmt(produit.prixAchatMineur)} / ${produit.uniteBase}',
-                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey.shade600,
+                        ),
                       ),
                       for (final c in conditionnements)
-                        _ligneConditionnement(c, produit.prixAchatMineur, devise),
+                        _ligneConditionnement(
+                          c,
+                          produit.prixAchatMineur,
+                          devise,
+                        ),
                     ],
                   ),
                   trailing: Column(
@@ -156,14 +191,16 @@ class StockScreen extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Container(
-                        padding:
-                            const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
                         decoration: BoxDecoration(
                           color: produit.enRupture
                               ? Colors.red.shade50
                               : produit.stockFaible
-                                  ? Colors.orange.shade50
-                                  : Colors.green.shade50,
+                              ? Colors.orange.shade50
+                              : Colors.green.shade50,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -173,15 +210,16 @@ class StockScreen extends StatelessWidget {
                             color: produit.enRupture
                                 ? Colors.red
                                 : produit.stockFaible
-                                    ? Colors.orange.shade800
-                                    : Colors.green.shade800,
+                                ? Colors.orange.shade800
+                                : Colors.green.shade800,
                           ),
                         ),
                       ),
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.delete_outline, size: 18),
-                        onPressed: () => _confirmerSuppression(context, produit),
+                        onPressed: () =>
+                            _confirmerSuppression(context, produit),
                       ),
                     ],
                   ),

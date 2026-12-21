@@ -812,52 +812,61 @@ void main() {
     },
   );
 
-  test('mode remplacer avec une sauvegarde v1 (sans depenses, '
-      'paiementsDette ni conditionnements) : les données locales de ces '
-      'boxes sont conservées, y compris sur disque', () async {
-    await _produitLocal('prod-local');
-    await _depenseLocale('dep-local');
-    await _detteLocale('dette-locale');
-    await _paiementLocal('pm-local', 'dette-locale');
-    await _conditionnementLocal('cond-local', 'prod-local');
-    final backup = BackupService();
-    final fichier = await _ecrireSauvegarde(
-      tempDir,
-      // Sauvegarde v1 : les trois collections facultatives n'existent pas
-      // dans le fichier — il ne parle pas d'elles.
-      _sauvegardeJson(
-        version: 1,
-        produits: [_produitJson('p-importe', nom: 'Importe')],
-      ),
-      nom: 'v1_conservation.json',
-    );
+  test(
+    'mode remplacer avec une sauvegarde v1 (sans depenses, '
+    'paiementsDette ni conditionnements) : depenses et paiements locaux '
+    'conservés, conditionnement orphelin retiré, y compris sur disque',
+    () async {
+      await _produitLocal('prod-local');
+      await _depenseLocale('dep-local');
+      await _detteLocale('dette-locale');
+      await _paiementLocal('pm-local', 'dette-locale');
+      await _conditionnementLocal('cond-local', 'prod-local');
+      final backup = BackupService();
+      final fichier = await _ecrireSauvegarde(
+        tempDir,
+        // Sauvegarde v1 : les trois collections facultatives n'existent pas
+        // dans le fichier — il ne parle pas d'elles.
+        _sauvegardeJson(
+          version: 1,
+          produits: [_produitJson('p-importe', nom: 'Importe')],
+        ),
+        nom: 'v1_conservation.json',
+      );
 
-    await backup.restaurer(fichier, remplacer: true);
+      await backup.restaurer(fichier, remplacer: true);
 
-    // Relecture DEPUIS LE DISQUE : fermeture puis réouverture des boxes.
-    await rouvrirBoxesDepuisDisque();
+      // Relecture DEPUIS LE DISQUE : fermeture puis réouverture des boxes.
+      await rouvrirBoxesDepuisDisque();
 
-    // Les dépenses, paiements et conditionnements locaux ont SURVÉCU à
-    // l'import en mode remplacer : collection ABSENTE du fichier = la box
-    // n'est JAMAIS élaguée, le fichier n'a rien affirmé à son sujet.
-    expect(HiveService.produitsBox.keys, ['p-importe']);
-    final depense = HiveService.depensesBox.get('dep-local');
-    expect(depense, isNotNull);
-    expect(depense!.libelle, 'Transport');
-    expect(depense.montant, 500);
-    final paiement = HiveService.paiementsDetteBox.get('pm-local');
-    expect(paiement, isNotNull);
-    expect(paiement!.detteId, 'dette-locale');
-    final conditionnement = HiveService.conditionnementsBox.get('cond-local');
-    expect(conditionnement, isNotNull);
-    expect(conditionnement!.produitId, 'prod-local');
-    expect(conditionnement.quantiteEnUniteBase, 1);
+      // Les dépenses et paiements locaux ont SURVÉCU à l'import en mode
+      // remplacer : collection ABSENTE du fichier = la box n'est JAMAIS
+      // élaguée, le fichier n'a rien affirmé à leur sujet. En revanche le
+      // conditionnement local dont le produit prod-local a disparu est
+      // orphelin et retiré, même si la collection est absente du fichier.
+      expect(HiveService.produitsBox.keys, ['p-importe']);
+      final depense = HiveService.depensesBox.get('dep-local');
+      expect(depense, isNotNull);
+      expect(depense!.libelle, 'Transport');
+      expect(depense.montant, 500);
+      final paiement = HiveService.paiementsDetteBox.get('pm-local');
+      expect(paiement, isNotNull);
+      expect(paiement!.detteId, 'dette-locale');
+      final conditionnement = HiveService.conditionnementsBox.get('cond-local');
+      expect(conditionnement, isNull);
+      expect(
+        HiveService.conditionnementsBox.values
+            .where((c) => c.produitId == 'prod-local')
+            .toList(),
+        isEmpty,
+      );
 
-    // Le produit importé reçoit quand même son conditionnement par défaut.
-    final parDefaut = ConditionnementService().listerPour('p-importe');
-    expect(parDefaut, hasLength(1));
-    expect(parDefaut.first.parDefaut, isTrue);
-  });
+      // Le produit importé reçoit quand même son conditionnement par défaut.
+      final parDefaut = ConditionnementService().listerPour('p-importe');
+      expect(parDefaut, hasLength(1));
+      expect(parDefaut.first.parDefaut, isTrue);
+    },
+  );
 
   test('mode remplacer avec des dépenses [] PRÉSENTES : élagage normal des '
       'dépenses, paiementsDette ABSENTS du fichier conservés — y compris '

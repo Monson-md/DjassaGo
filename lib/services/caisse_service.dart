@@ -8,7 +8,7 @@ import '../models/transaction.dart' as model;
 import '../utils/devises_disponibles.dart';
 import '../utils/money.dart';
 import '../utils/periodes.dart';
-import '../utils/verrou_asynchrone.dart';
+import '../utils/verrou_operations.dart';
 import 'dette_service.dart';
 import 'device_id_service.dart';
 import 'hive_service.dart';
@@ -19,17 +19,6 @@ import 'produit_service.dart';
 /// tableau de bord — voir [totalMineurSur]/[margeBruteMineurSur]).
 class CaisseService {
   static const _uuid = Uuid();
-
-  /// Verrou sérialisant les cycles de vente / annulation (voir
-  /// [VerrouAsynchrone]). **Statique** : partagé par toutes les instances
-  /// de [CaisseService] — deux finalisations peuvent être lancées
-  /// « simultanément » depuis des instances différentes (double tap,
-  /// deux écrans actifs, tests), donc un verrou par instance ne suffirait
-  /// pas. Pas de re-entrance : ne pas ré-acquérir depuis une action déjà
-  /// sous verrou — c'est pourquoi [finaliserVenteACredit] appelle la
-  /// logique interne [_finaliserVenteSousVerrou] plutôt que le point
-  /// d'entrée public [finaliserVente].
-  static final VerrouAsynchrone _verrouVentes = VerrouAsynchrone();
 
   final ProduitService _produitService;
   final DetteService _detteService;
@@ -44,8 +33,8 @@ class CaisseService {
   /// autre.
   ///
   /// Cette méthode est le point d'entrée public : elle exécute toute la
-  /// logique ci-dessous **sous le verrou statique des ventes**
-  /// ([_verrouVentes]). Sans ce verrou, deux ventes « simultanées »
+  /// logique ci-dessous **sous le verrou global des opérations**
+  /// ([VerrouOperations]). Sans ce verrou, deux ventes « simultanées »
   /// (l'event loop Dart entrelace leurs awaits) peuvent occulter des
   /// écritures l'une de l'autre — le rollback de l'une pouvant par
   /// exemple restaurer un snapshot qui écrase le décrément déjà persisté
@@ -81,7 +70,7 @@ class CaisseService {
     required String devise,
     ModePaiement modePaiement = ModePaiement.especes,
   }) {
-    return _verrouVentes.executer(
+    return VerrouOperations.executer(
       () => _finaliserVenteSousVerrou(
         panier: panier,
         devise: devise,
@@ -92,7 +81,7 @@ class CaisseService {
 
   /// Logique de finalisation d'une vente — le contrat et les trois
   /// phases sont documentés sur [finaliserVente]. Méthode **privée**
-  /// destinée aux appels internes qui tiennent déjà [_verrouVentes] :
+  /// destinée aux appels internes qui tiennent déjà [VerrouOperations] :
   /// - [finaliserVente], point d'entrée public, qui pose d'abord le
   ///   verrou puis délègue ici ;
   /// - [finaliserVenteACredit], qui garde le verrou posé pendant toute
@@ -237,7 +226,7 @@ class CaisseService {
   /// du recouvrement (relance WhatsApp/SMS, paiements partiels).
   ///
   /// Comme [finaliserVente], l'ensemble « vente + dette liée » s'exécute
-  /// sous [_verrouVentes] en un seul geste : une vente concurrente ne
+  /// sous [VerrouOperations] en un seul geste : une vente concurrente ne
   /// peut s'intercaler ni entre le stock et la transaction, ni entre la
   /// transaction et la dette. D'où l'appel direct à
   /// [_finaliserVenteSousVerrou] (pas de ré-acquisition du verrou).
@@ -260,7 +249,7 @@ class CaisseService {
     required String nomClient,
     required String telephone,
   }) {
-    return _verrouVentes.executer(() async {
+    return VerrouOperations.executer(() async {
       // Snapshot du stock courant, sous le verrou et avant toute écriture :
       // il reflète donc l'état réel, y compris si une vente concurrente sur
       // le même produit a déjà tourné avant celle-ci. Il ne sert qu'à la
@@ -366,7 +355,7 @@ class CaisseService {
   /// ([transactionsDuJour]) tout en restant consultable dans le journal
   /// ([toutesLesTransactions]).
   ///
-  /// S'exécute sous [_verrouVentes], comme les ventes : la remise de stock
+  /// S'exécute sous [VerrouOperations], comme les ventes : la remise de stock
   /// ne peut s'entrelacer avec une finalisation (ni se faire écraser par
   /// le rollback d'une vente concurrente, ni s'en faire le témoin
   /// intermédiaire).
@@ -420,7 +409,7 @@ class CaisseService {
     required String transactionId,
     required String motif,
   }) {
-    return _verrouVentes.executer(() async {
+    return VerrouOperations.executer(() async {
       //
       // Phase 0 — validation complète, avant toute écriture. Si cette
       // phase échoue, rien n'a été modifié : ni stock, ni dette, ni

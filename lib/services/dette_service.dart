@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -9,13 +10,33 @@ import '../utils/devises_disponibles.dart';
 import '../utils/indicatifs_telephoniques.dart';
 import '../utils/money.dart';
 import '../utils/telephone.dart';
+import '../utils/verrou_operations.dart';
 import 'device_id_service.dart';
 import 'hive_service.dart';
+
+/// Paiement refusé avant toute écriture : montant invalide, dette absente ou
+/// déjà soldée, ou montant supérieur au restant dû. Le message est destiné
+/// à être affiché tel quel à l'utilisateur.
+class PaiementInvalideException implements Exception {
+  final String message;
+
+  const PaiementInvalideException(this.message);
+
+  @override
+  String toString() => message;
+}
 
 /// Gère le carnet de dettes : CRUD, paiements, et génération de messages
 /// de relance prêts à être envoyés par WhatsApp ou SMS.
 class DetteService {
   static const _uuid = Uuid();
+
+  /// Point d'injection réservé aux tests : permet de simuler un échec après
+  /// l'écriture du paiement pour vérifier la compensation.
+  @visibleForTesting
+  final void Function(String etape)? echecApresEtape;
+
+  DetteService({this.echecApresEtape});
 
   List<Dette> listerToutes() {
     return HiveService.dettesBox.values.toList()
@@ -23,9 +44,7 @@ class DetteService {
   }
 
   List<Dette> listerEnCours() {
-    return listerToutes()
-        .where((d) => d.statut != StatutDette.payee)
-        .toList();
+    return listerToutes().where((d) => d.statut != StatutDette.payee).toList();
   }
 
   /// Retrouve la dette générée par une vente à crédit (voir
@@ -33,8 +52,9 @@ class DetteService {
   /// transaction n'a pas de dette liée, ou si elle a déjà été supprimée.
   Dette? trouverParTransactionId(String transactionId) {
     try {
-      return HiveService.dettesBox.values
-          .firstWhere((d) => d.transactionId == transactionId);
+      return HiveService.dettesBox.values.firstWhere(
+        (d) => d.transactionId == transactionId,
+      );
     } catch (_) {
       return null;
     }
@@ -86,25 +106,143 @@ class DetteService {
   /// un encaissement pur : il ne doit jamais être recompté comme une vente.
   /// Un [PaiementDette] immuable est conservé pour l'historique et pour le
   /// calcul des encaissements du jour (voir CaisseService.encaissementsDuJourMineur).
-  Future<void> enregistrerPaiement(Dette dette, double montantPaye) async {
-    final nouveauMontant = dette.montantDu - montantPaye;
-    dette.definirMontantDu(nouveauMontant <= 0 ? 0 : nouveauMontant);
-    dette.statut = dette.montantDu <= 0
-        ? StatutDette.payee
-        : StatutDette.partiellementPayee;
-    dette.deviceId = DeviceIdService.obtenir();
-    await dette.save();
+  ///
+  /// Refuse (sans aucune écriture) un montant non fini, non positif ou
+  /// supérieur au restant dû courant. La dette est relue par son identifiant
+  /// sous le verrou global : l'instance fournie par l'appelant peut être
+  /// périmée. L'écriture « dette + paiement » est compensée si la seconde
+  /// écriture échoue, pour ne jamais laisser de solde réduit sans paiement ni
+  /// de paiement sans solde mis à jour.
+  Future<void> enregistrerPaiement(Dette dette, double montantPaye) {
+    return VerrouOperations.executer(() async {
+      final actuelle = HiveService.dettesBox.get(dette.id);
+      if (actuelle == null) {
+        throw const PaiementInvalideException("Cette dette n'existe plus.");
+      }
 
-    final paiement = PaiementDette(
-      id: _uuid.v4(),
-      detteId: dette.id,
-      montant: montantPaye,
-      date: DateTime.now(),
-      devise: dette.devise,
-      deviceId: DeviceIdService.obtenir(),
-      lastModified: DateTime.now(),
-    );
-    await HiveService.paiementsDetteBox.put(paiement.id, paiement);
+      final decimales = decimalesPourCodeIso(actuelle.devise);
+      final restantMineur = _restantMineur(actuelle, decimales);
+      if (actuelle.statut == StatutDette.payee || restantMineur <= 0) {
+        throw const PaiementInvalideException('Cette dette est déjà soldée.');
+      }
+      if (!montantPaye.isFinite || montantPaye <= 0) {
+        throw const PaiementInvalideException(
+          'Le montant doit être strictement positif.',
+        );
+      }
+
+      final montantMineur = versUnitesMineures(montantPaye, decimales);
+      if (montantMineur <= 0) {
+        throw const PaiementInvalideException(
+          'Le montant doit être strictement positif.',
+        );
+      }
+      if (montantMineur > restantMineur) {
+        final symbole =
+            devisesParCodeIso[actuelle.devise]?.symbole ?? actuelle.devise;
+        final restant = formaterMontantMineur(
+          restantMineur,
+          decimales: decimales,
+          symbole: symbole,
+        );
+        throw PaiementInvalideException(
+          'Le montant dépasse le restant dû ($restant).',
+        );
+      }
+
+      final nouveauRestantMineur = restantMineur - montantMineur;
+      final maintenant = DateTime.now();
+      final deviceId = DeviceIdService.obtenir();
+      final misAJour = Dette.depuisJson(actuelle.versJson());
+      misAJour.definirMontantDu(
+        depuisUnitesMineures(nouveauRestantMineur, decimales),
+      );
+      misAJour.statut = nouveauRestantMineur <= 0
+          ? StatutDette.payee
+          : StatutDette.partiellementPayee;
+      misAJour.deviceId = deviceId;
+      misAJour.lastModified = maintenant;
+
+      final paiement = PaiementDette(
+        id: _uuid.v4(),
+        detteId: misAJour.id,
+        montant: depuisUnitesMineures(montantMineur, decimales),
+        date: maintenant,
+        devise: misAJour.devise,
+        montantMineur: montantMineur,
+        deviceId: deviceId,
+        lastModified: maintenant,
+      );
+
+      var detteEcrit = false;
+      var paiementTente = false;
+      try {
+        await HiveService.dettesBox.put(misAJour.id, misAJour);
+        detteEcrit = true;
+        paiementTente = true;
+        await HiveService.paiementsDetteBox.put(paiement.id, paiement);
+        echecApresEtape?.call('paiement_ecrit');
+      } on Object catch (erreur) {
+        final compensationsEchouees = <String>[];
+        if (paiementTente) {
+          try {
+            await HiveService.paiementsDetteBox.delete(paiement.id);
+          } on Object {
+            compensationsEchouees.add('suppression du paiement');
+          }
+        }
+        if (detteEcrit) {
+          try {
+            await HiveService.dettesBox.put(actuelle.id, actuelle);
+          } on Object {
+            compensationsEchouees.add('restauration de la dette');
+          }
+        }
+        if (compensationsEchouees.isNotEmpty) {
+          throw StateError(
+            "Échec de l'enregistrement du paiement ($erreur) ; "
+            'compensation incomplète : ${compensationsEchouees.join(', ')}. '
+            'Vérifiez le carnet de dettes et les encaissements.',
+          );
+        }
+        rethrow;
+      }
+
+      // Succès : l'appelant qui détenait l'ancienne instance (et l'attendait
+      // mise à jour, comme avant) voit le nouvel état. Les autres références
+      // seront remplacées par le rechargement du provider.
+      if (!identical(dette, misAJour)) {
+        _copierEtat(misAJour, dette);
+      }
+    });
+  }
+
+  /// Même règle que CaisseService._mineurOuRecalcule : les dettes
+  /// enregistrées avant l'introduction des unités mineures ont un champ à 0.
+  int _restantMineur(Dette dette, int decimales) {
+    if (dette.montantDuMineur != 0 || dette.montantDu == 0) {
+      return dette.montantDuMineur;
+    }
+    return versUnitesMineures(dette.montantDu, decimales);
+  }
+
+  void _copierEtat(Dette source, Dette cible) {
+    cible
+      ..id = source.id
+      ..nomClient = source.nomClient
+      ..telephone = source.telephone
+      ..montantDu = source.montantDu
+      ..dateDette = source.dateDette
+      ..statut = source.statut
+      ..devise = source.devise
+      ..montantInitial = source.montantInitial
+      ..note = source.note
+      ..synchronise = source.synchronise
+      ..montantDuMineur = source.montantDuMineur
+      ..montantInitialMineur = source.montantInitialMineur
+      ..transactionId = source.transactionId
+      ..deviceId = source.deviceId
+      ..lastModified = source.lastModified;
   }
 
   List<PaiementDette> paiementsPour(String detteId) {
@@ -123,7 +261,10 @@ class DetteService {
   }
 
   /// Génère un message de relance formaté et personnalisé pour une dette.
-  String genererMessageRelance(Dette dette, {String nomCommerce = 'notre boutique'}) {
+  String genererMessageRelance(
+    Dette dette, {
+    String nomCommerce = 'notre boutique',
+  }) {
     final formateurDate = DateFormat('dd/MM/yyyy');
     final montant = formaterMontantMineur(
       dette.montantDuMineur,
@@ -148,13 +289,20 @@ class DetteService {
     String? nomCommerce,
     String? message,
   }) async {
-    final telephone =
-        normaliserTelephone(dette.telephone, _indicatifPaysActuel())
-            .replaceFirst('+', '');
+    final telephone = normaliserTelephone(
+      dette.telephone,
+      _indicatifPaysActuel(),
+    ).replaceFirst('+', '');
     if (telephone.isEmpty) return false;
-    final texte = message ??
-        genererMessageRelance(dette, nomCommerce: nomCommerce ?? 'notre boutique');
-    final uri = Uri.parse('https://wa.me/$telephone?text=${Uri.encodeComponent(texte)}');
+    final texte =
+        message ??
+        genererMessageRelance(
+          dette,
+          nomCommerce: nomCommerce ?? 'notre boutique',
+        );
+    final uri = Uri.parse(
+      'https://wa.me/$telephone?text=${Uri.encodeComponent(texte)}',
+    );
     return launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
@@ -166,10 +314,17 @@ class DetteService {
     String? nomCommerce,
     String? message,
   }) async {
-    final telephone = normaliserTelephone(dette.telephone, _indicatifPaysActuel());
+    final telephone = normaliserTelephone(
+      dette.telephone,
+      _indicatifPaysActuel(),
+    );
     if (telephone.isEmpty) return false;
-    final texte = message ??
-        genererMessageRelance(dette, nomCommerce: nomCommerce ?? 'notre boutique');
+    final texte =
+        message ??
+        genererMessageRelance(
+          dette,
+          nomCommerce: nomCommerce ?? 'notre boutique',
+        );
     final uri = Uri(
       scheme: 'sms',
       path: telephone,

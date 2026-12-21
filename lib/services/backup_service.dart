@@ -570,7 +570,8 @@ class BackupService {
   /// [echecApresEtape] : UNIQUEMENT POUR LES TESTS — simule un échec après
   /// une étape nommée, pour vérifier le rollback. Étapes acceptées :
   /// `ecriture_produits`, `ecriture_transactions`, `ecriture_dettes`,
-  /// `ecriture_paiements`, `ecriture_depenses`, `elagage`,
+  /// `ecriture_paiements`, `ecriture_depenses`, `ecriture_conditionnements`,
+  /// `elagage`, `nettoyage_conditionnements_orphelins`,
   /// `conditionnements_par_defaut`.
   ///
   /// Limite documentée : le rollback est EN MÉMOIRE. Une coupure de
@@ -684,6 +685,16 @@ class BackupService {
           );
         }
         _pointInjectionApresEtape('elagage', echecApresEtape);
+
+        // Les formats locaux dont le produit vient d'être élagué sont
+        // orphelins, y compris quand le fichier ne contient pas la
+        // collection conditionnements (sauvegarde v1). Les formats d'un
+        // produit conservé (même identifiant) restent intacts.
+        await _conditionnementService.reparerOrphelins();
+        _pointInjectionApresEtape(
+          'nettoyage_conditionnements_orphelins',
+          echecApresEtape,
+        );
       }
 
       // 5) Une sauvegarde antérieure au format v2 (ou un produit
@@ -709,6 +720,22 @@ class BackupService {
         donneesRestaurees: retabli,
         cheminPointRestauration: cheminPoint,
         cause: e,
+      );
+    }
+
+    // Après une restauration réussie (remplacement ou fusion), une dernière
+    // réparation idempotente purge d'éventuels orphelins préexistants. Un
+    // échec ici ne remet jamais en cause la restauration déjà validée.
+    try {
+      final supprimes = await _conditionnementService.reparerOrphelins();
+      if (supprimes > 0) {
+        debugPrint(
+          'Restauration : $supprimes conditionnement(s) orphelin(s) supprimé(s).',
+        );
+      }
+    } on Object catch (e) {
+      debugPrint(
+        'Restauration : réparation des conditionnements orphelins échouée ($e).',
       );
     }
 

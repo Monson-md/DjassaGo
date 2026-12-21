@@ -15,6 +15,7 @@ import 'providers/produit_provider.dart';
 import 'screens/accueil/accueil_screen.dart';
 import 'screens/accueil/onboarding_pays_screen.dart';
 import 'services/ad_service.dart';
+import 'services/conditionnement_service.dart';
 import 'services/diagnostic_service.dart';
 import 'services/hive_service.dart';
 import 'services/sync_service.dart';
@@ -96,6 +97,21 @@ class _AppRacineState extends State<_AppRacine> {
       if (!mounted) return;
       setState(() => _hiveEnErreur = true);
       return;
+    }
+
+    // Réparation unique des formats orphelins déjà présents. Un échec ne
+    // doit jamais empêcher l'application de démarrer.
+    try {
+      final supprimes = await ConditionnementService().reparerOrphelins();
+      if (supprimes > 0) {
+        debugPrint(
+          'Démarrage : $supprimes conditionnement(s) orphelin(s) supprimé(s).',
+        );
+      }
+    } on Object catch (e) {
+      debugPrint(
+        'Démarrage : réparation des conditionnements orphelins échouée ($e).',
+      );
     }
 
     if (!mounted) return;

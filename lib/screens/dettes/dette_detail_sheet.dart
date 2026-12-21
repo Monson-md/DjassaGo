@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../../models/dette.dart';
 import '../../providers/currency_provider.dart';
 import '../../providers/dette_provider.dart';
+import '../../services/dette_service.dart';
+import '../../utils/devises_disponibles.dart';
 import '../../utils/money.dart';
 
 /// Détail d'une dette : aperçu du message de relance et actions rapides
@@ -19,12 +21,16 @@ class DetteDetailSheet extends StatefulWidget {
 class _DetteDetailSheetState extends State<DetteDetailSheet> {
   final _montantPaiementController = TextEditingController();
   late final TextEditingController _messageController;
+  late Dette _dette;
+  bool _paiementEnCours = false;
+  String? _erreurPaiement;
 
   @override
   void initState() {
     super.initState();
+    _dette = widget.dette;
     _messageController = TextEditingController(
-      text: context.read<DetteProvider>().genererMessageRelance(widget.dette),
+      text: context.read<DetteProvider>().genererMessageRelance(_dette),
     );
   }
 
@@ -38,28 +44,30 @@ class _DetteDetailSheetState extends State<DetteDetailSheet> {
   Future<void> _envoyerWhatsApp() async {
     final provider = context.read<DetteProvider>();
     final message = _messageController.text;
-    final ok =
-        await provider.envoyerRelanceWhatsApp(widget.dette, message: message);
+    final ok = await provider.envoyerRelanceWhatsApp(_dette, message: message);
     if (ok || !mounted) return;
 
     // Repli automatique : WhatsApp n'est pas installé (ou n'a pas pu être
     // ouvert), on tente le SMS avec le même message avant d'abandonner.
-    final okSms =
-        await provider.envoyerRelanceSms(widget.dette, message: message);
+    final okSms = await provider.envoyerRelanceSms(_dette, message: message);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(okSms
-            ? "WhatsApp indisponible, SMS ouvert à la place"
-            : "Impossible d'ouvrir WhatsApp ou l'application SMS"),
+        content: Text(
+          okSms
+              ? "WhatsApp indisponible, SMS ouvert à la place"
+              : "Impossible d'ouvrir WhatsApp ou l'application SMS",
+        ),
       ),
     );
   }
 
   Future<void> _envoyerSms() async {
     final provider = context.read<DetteProvider>();
-    final ok = await provider.envoyerRelanceSms(widget.dette,
-        message: _messageController.text);
+    final ok = await provider.envoyerRelanceSms(
+      _dette,
+      message: _messageController.text,
+    );
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Impossible d'ouvrir l'application SMS")),
@@ -67,19 +75,73 @@ class _DetteDetailSheetState extends State<DetteDetailSheet> {
     }
   }
 
+  int _restantMineur() {
+    final decimales = decimalesPourCodeIso(_dette.devise);
+    if (_dette.montantDuMineur != 0 || _dette.montantDu == 0) {
+      return _dette.montantDuMineur;
+    }
+    return versUnitesMineures(_dette.montantDu, decimales);
+  }
+
   Future<void> _enregistrerPaiement() async {
-    final montant =
-        double.tryParse(_montantPaiementController.text.replaceAll(',', '.'));
-    if (montant == null || montant <= 0) return;
-    await context.read<DetteProvider>().enregistrerPaiement(widget.dette, montant);
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    if (_paiementEnCours) return;
+    final montant = double.tryParse(
+      _montantPaiementController.text.trim().replaceAll(',', '.'),
+    );
+    if (montant == null || !montant.isFinite || montant <= 0) {
+      setState(() {
+        _erreurPaiement = 'Saisissez un montant valide.';
+      });
+      return;
+    }
+
+    final provider = context.read<DetteProvider>();
+    setState(() {
+      _paiementEnCours = true;
+      _erreurPaiement = null;
+    });
+    try {
+      await provider.enregistrerPaiement(_dette, montant);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+    } on Object catch (e) {
+      if (!mounted) return;
+      Dette? actuelle;
+      for (final d in provider.dettes) {
+        if (d.id == _dette.id) {
+          actuelle = d;
+          break;
+        }
+      }
+      setState(() {
+        _paiementEnCours = false;
+        if (actuelle != null) _dette = actuelle;
+        _erreurPaiement = e is PaiementInvalideException
+            ? e.message
+            : e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  void _solder() {
+    if (_paiementEnCours) return;
+    final decimales = decimalesPourCodeIso(_dette.devise);
+    final restant = _restantMineur();
+    if (restant <= 0) return;
+    _montantPaiementController.text = depuisUnitesMineures(
+      restant,
+      decimales,
+    ).toStringAsFixed(decimales);
+    setState(() {
+      _erreurPaiement = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final devise = context.watch<CurrencyProvider>().devise;
-    final aUnTelephone = widget.dette.telephone.trim().isNotEmpty;
+    final aUnTelephone = _dette.telephone.trim().isNotEmpty;
+    final restantMineur = _restantMineur();
 
     return SafeArea(
       child: Padding(
@@ -93,16 +155,20 @@ class _DetteDetailSheetState extends State<DetteDetailSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(widget.dette.nomClient,
-                style: Theme.of(context).textTheme.titleLarge),
+            Text(
+              _dette.nomClient,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
             const SizedBox(height: 4),
             Text(
-              'Montant dû : ${formaterMontantMineur(widget.dette.montantDuMineur, decimales: devise.decimales, symbole: devise.symbole)}',
+              'Restant dû : ${formaterMontantMineur(restantMineur, decimales: devise.decimales, symbole: devise.symbole)}',
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
             ),
             const SizedBox(height: 16),
-            Text('Message de relance (modifiable)',
-                style: Theme.of(context).textTheme.titleSmall),
+            Text(
+              'Message de relance (modifiable)',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
             const SizedBox(height: 8),
             TextField(
               controller: _messageController,
@@ -111,7 +177,9 @@ class _DetteDetailSheetState extends State<DetteDetailSheet> {
               style: const TextStyle(fontSize: 13),
               decoration: InputDecoration(
                 filled: true,
-                fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                fillColor: Theme.of(
+                  context,
+                ).colorScheme.surfaceContainerHighest,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide.none,
@@ -146,16 +214,31 @@ class _DetteDetailSheetState extends State<DetteDetailSheet> {
               ),
             ],
             const Divider(height: 32),
-            Text('Enregistrer un paiement',
-                style: Theme.of(context).textTheme.titleSmall),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Enregistrer un paiement',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                TextButton(
+                  onPressed: _paiementEnCours || restantMineur <= 0
+                      ? null
+                      : _solder,
+                  child: const Text('Solder'),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _montantPaiementController,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
+                    enabled: !_paiementEnCours,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     decoration: InputDecoration(
                       labelText: 'Montant reçu',
                       suffixText: devise.symbole,
@@ -164,11 +247,27 @@ class _DetteDetailSheetState extends State<DetteDetailSheet> {
                 ),
                 const SizedBox(width: 10),
                 FilledButton(
-                  onPressed: _enregistrerPaiement,
-                  child: const Text('Valider'),
+                  onPressed: _paiementEnCours ? null : _enregistrerPaiement,
+                  child: _paiementEnCours
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Valider'),
                 ),
               ],
             ),
+            if (_erreurPaiement != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _erreurPaiement!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 13,
+                ),
+              ),
+            ],
           ],
         ),
       ),
